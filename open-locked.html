@@ -1,0 +1,147 @@
+<!doctype html>
+<!--
+Opens a file that was exported with a password, on a computer and without the app. Open this page
+in a browser. It works without the internet and sends nothing. What comes out is an ordinary zip.
+How such a file is built is written in its first 1024 bytes. Any text editor shows them.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<!-- With this line the browser refuses every connection that the page could ask for. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width">
+<title>sunbather</title>
+<style>
+  body { margin: 0; background: #fff8ef; color: #2b0f24; font: 17px/1.5 system-ui; }
+  header { padding: 28px 24px; background: linear-gradient(100deg, #ff5fa8, #ffb08a); font: italic 28px Georgia, serif; }
+  form { max-width: 28em; padding: 24px; display: grid; gap: 20px; }
+  p { margin: 0; }
+  label { display: grid; gap: 6px; }
+  label:has([type=checkbox]) { display: flex; align-items: center; margin-top: -8px; }
+  input { font: inherit; }
+  #password { padding: 10px; border: 1px solid #8d7485; border-radius: 4px; background: none; }
+  button { justify-self: start; padding: 10px 22px; border: 0; border-radius: 24px; background: #b0175f; color: #fff; font: inherit; }
+  button:disabled { opacity: .4; }
+</style>
+<header>sunbather</header>
+<form>
+  <p data-word="what"></p>
+  <p data-word="where"></p>
+  <label><span data-word="file"></span><input id="file" type="file" required></label>
+  <label><span data-word="password"></span><input id="password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+  <label><input id="show" type="checkbox"><span data-word="show"></span></label>
+  <button data-word="open"></button>
+  <output role="status"></output>
+</form>
+<script type="module">
+const isTurkish = navigator.language.startsWith('tr')
+document.documentElement.lang = isTurkish ? 'tr' : 'en'
+const words = isTurkish ? {
+  what: 'Sunbather’dan parolayla dışa aktardığın, adı .sunbather ile biten dosya burada sıradan bir zip olur.',
+  where: 'Dosya ve parola bu bilgisayardan çıkmaz. Sayfa internetsiz de çalışır, istersen önce bağlantını kes.',
+  file: 'Dosya',
+  password: 'Parola',
+  show: 'Parolayı göster',
+  open: 'Aç',
+  opening: 'Açılıyor…',
+  done: 'Açıldı. Zip dosyası indirilenlerde.',
+  notLocked: 'Bu, Sunbather’dan parolayla dışa aktarılmış bir dosya değil.',
+  wrong: 'Bu parola dosyayı açmadı. Büyük ve küçük harfler fark eder.',
+  damaged: 'Dosyanın bir yeri bozuk ya da eksik. Oraya kadar olan kısmı indirilenlerde. Böyle bir zip’i her program açmaz, seninki açmazsa başka birini dene.',
+  nothing: 'Dosya bozuk ya da eksik. İçinden bir şey açılamadı.',
+  tooOld: 'Bu tarayıcı dosyayı açamıyor. Güncel bir Chrome, Edge, Firefox ya da Safari ile dene.',
+} : {
+  what: 'Here a file that you exported from Sunbather with a password becomes an ordinary zip. Its name ends in .sunbather.',
+  where: 'The file and the password stay on this computer. The page works without the internet too, so disconnect first if you like.',
+  file: 'File',
+  password: 'Password',
+  show: 'Show password',
+  open: 'Open',
+  opening: 'Opening…',
+  done: 'It is open. The zip is among your downloads.',
+  notLocked: 'This file was not exported from Sunbather with a password.',
+  wrong: 'This password does not open the file. Upper and lower case matter.',
+  damaged: 'Part of the file is damaged or missing. What comes before is among your downloads. Not every program opens such a zip. If yours refuses, try another one.',
+  nothing: 'The file is damaged or incomplete. Nothing in it could be opened.',
+  tooOld: 'This browser cannot open the file. Try an up-to-date Chrome, Edge, Firefox or Safari.',
+}
+
+const Title = 'sunbather locked 1\n'
+const TextSize = 1024
+const TopSize = TextSize + 4 + 16
+const SealSize = 16
+const SealedSize = 65536 + SealSize
+const MostRounds = 2_000_000
+
+const read = async (file, from, size) => new Uint8Array(await file.slice(from, from + size).arrayBuffer())
+
+async function keyFrom(password, rounds, salt) {
+  const letters = new TextEncoder().encode(password.replace(/\s/g, '').normalize('NFC'))
+  const start = await crypto.subtle.importKey('raw', letters, 'PBKDF2', false, ['deriveKey'])
+  const way = { name: 'PBKDF2', hash: 'SHA-256', iterations: rounds, salt }
+  return crypto.subtle.deriveKey(way, start, { name: 'AES-GCM', length: 256 }, false, ['decrypt'])
+}
+
+/** Gives what was locked, and what to say about it. */
+async function open(file, password) {
+  const top = await read(file, 0, TopSize)
+  const isLocked = new TextDecoder().decode(top.subarray(0, Title.length)) === Title
+  if (!isLocked) return { say: words.notLocked }
+  if (file.size < TopSize + SealSize) return { say: words.nothing }
+  const rounds = new DataView(top.buffer).getUint32(TextSize)
+  if (rounds === 0 || rounds > MostRounds) return { say: words.nothing }
+  const key = await keyFrom(password, rounds, top.subarray(TextSize + 4))
+  const title = top.subarray(0, Title.length)
+
+  function unseal(sealed, number, isLast) {
+    const place = new DataView(new ArrayBuffer(12))
+    place.setUint32(0, isLast ? 1 : 0)
+    place.setBigUint64(4, BigInt(number))
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: place, additionalData: title }, key, sealed)
+  }
+
+  try {
+    await unseal(await read(file, TopSize, SealSize), 0, false)
+  } catch {
+    return { say: words.wrong }
+  }
+  const pieces = []
+  for (let number = 1, isLast = false; !isLast; number++) {
+    const sealed = await read(file, TopSize + SealSize + (number - 1) * SealedSize, SealedSize)
+    isLast = sealed.length < SealedSize
+    try {
+      // The browser keeps these on the disk if there are many.
+      pieces.push(new Blob([await unseal(sealed, number, isLast)]))
+    } catch {
+      return pieces.length ? { say: words.damaged, zip: new Blob(pieces) } : { say: words.nothing }
+    }
+  }
+  return { say: words.done, zip: new Blob(pieces) }
+}
+
+for (const it of document.querySelectorAll('[data-word]')) it.textContent = words[it.dataset.word]
+const [form, file, password, show, button, output] =
+  ['form', '#file', '#password', '#show', 'button', 'output'].map(it => document.querySelector(it))
+show.onchange = () => { password.type = show.checked ? 'text' : 'password' }
+if (!globalThis.crypto?.subtle) output.textContent = words.tooOld
+
+form.onsubmit = async event => {
+  event.preventDefault()
+  button.disabled = true
+  output.textContent = words.opening
+  try {
+    const { say, zip } = await open(file.files[0], password.value)
+    if (zip) {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(zip)
+      link.download = file.files[0].name.replace(/\.[^.]*$/, '') + '.zip'
+      link.click()
+    }
+    output.textContent = say
+  } catch (error) {
+    output.textContent = error
+  }
+  button.disabled = false
+}
+</script>
+</html>
